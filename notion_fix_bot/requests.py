@@ -7,7 +7,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import joinedload
 
-from .models import ChangeRequest, User
+from .models import ChangeRequest, RequestAnswer, User
 
 
 class Repository:
@@ -79,7 +79,15 @@ class Repository:
             )
             await session.commit()
 
-    async def claim_pending_request(self, request_id: int) -> ChangeRequest | None:
+    async def get_request_for_answer(self, request_id: int) -> ChangeRequest | None:
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(ChangeRequest)
+                .options(joinedload(ChangeRequest.user), joinedload(ChangeRequest.answer))
+                .where(ChangeRequest.id == request_id)
+            )
+
+    async def claim_request_for_answer(self, request_id: int) -> ChangeRequest | None:
         async with self._session_factory() as session:
             result = await session.execute(
                 update(ChangeRequest)
@@ -87,7 +95,7 @@ class Repository:
                     ChangeRequest.id == request_id,
                     ChangeRequest.status == "pending",
                 )
-                .values(status="closing")
+                .values(status="answering")
             )
             if result.rowcount != 1:
                 await session.rollback()
@@ -99,6 +107,72 @@ class Repository:
                 .where(ChangeRequest.id == request_id)
             )
 
+    async def save_answer(
+        self,
+        request_id: int,
+        text: str,
+        image_file_id: str | None,
+        answered_by_tg_id: int,
+        answered_by_name: str,
+        reply_message_id: int,
+    ) -> RequestAnswer:
+        answer = RequestAnswer(
+            request_id=request_id,
+            text=text,
+            image_file_id=image_file_id,
+            answered_by_tg_id=answered_by_tg_id,
+            answered_by_name=answered_by_name,
+            reply_message_id=reply_message_id,
+        )
+        async with self._session_factory() as session:
+            session.add(answer)
+            result = await session.execute(
+                update(ChangeRequest)
+                .where(
+                    ChangeRequest.id == request_id,
+                    ChangeRequest.status == "answering",
+                )
+                .values(status="answered")
+            )
+            if result.rowcount != 1:
+                await session.rollback()
+                raise RuntimeError("Request is not awaiting an answer")
+            await session.commit()
+            await session.refresh(answer)
+            return answer
+
+    async def release_answer(self, request_id: int) -> None:
+        async with self._session_factory() as session:
+            await session.execute(
+                update(ChangeRequest)
+                .where(
+                    ChangeRequest.id == request_id,
+                    ChangeRequest.status == "answering",
+                )
+                .values(status="pending")
+            )
+            await session.commit()
+
+    async def claim_answered_request(self, request_id: int) -> ChangeRequest | None:
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(ChangeRequest)
+                .where(
+                    ChangeRequest.id == request_id,
+                    ChangeRequest.status == "answered",
+                )
+                .values(status="closing")
+            )
+            if result.rowcount != 1:
+                await session.rollback()
+                return None
+            await session.commit()
+            return await session.scalar(
+                select(ChangeRequest)
+                .options(joinedload(ChangeRequest.user), joinedload(ChangeRequest.answer))
+                .where(ChangeRequest.id == request_id)
+            )
+
     async def release_request(self, request_id: int) -> None:
         async with self._session_factory() as session:
             await session.execute(
@@ -107,7 +181,7 @@ class Repository:
                     ChangeRequest.id == request_id,
                     ChangeRequest.status == "closing",
                 )
-                .values(status="pending")
+                .values(status="answered")
             )
             await session.commit()
 

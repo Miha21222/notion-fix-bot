@@ -9,7 +9,7 @@ Repository = requests.Repository
 decode_json_list = requests.decode_json_list
 
 
-async def test_request_lifecycle_is_stored_in_sqlite(tmp_path: Path) -> None:
+async def test_request_requires_answer_before_completion(tmp_path: Path) -> None:
     database_path = (tmp_path / "test.db").as_posix()
     engine, session_factory = create_engine_and_session(f"sqlite+aiosqlite:///{database_path}")
     await init_models(engine)
@@ -31,14 +31,32 @@ async def test_request_lifecycle_is_stored_in_sqlite(tmp_path: Path) -> None:
     )
     await repository.set_pending_message_ids(item.id, [10, 11, 12])
 
-    claimed = await repository.claim_pending_request(item.id)
+    assert await repository.claim_answered_request(item.id) is None
+    answering = await repository.claim_request_for_answer(item.id)
+    assert answering is not None
+    assert answering.user.tg_id == 123
+    assert decode_json_list(answering.screenshot_file_ids) == ["file-1", "file-2"]
+    assert await repository.claim_request_for_answer(item.id) is None
+
+    answer = await repository.save_answer(
+        request_id=item.id,
+        text="Исправление готово",
+        image_file_id="answer-image",
+        answered_by_tg_id=456,
+        answered_by_name="Администратор",
+        reply_message_id=13,
+    )
+    assert answer.reply_message_id == 13
+
+    claimed = await repository.claim_answered_request(item.id)
     assert claimed is not None
-    assert claimed.user.tg_id == 123
-    assert decode_json_list(claimed.screenshot_file_ids) == ["file-1", "file-2"]
-    assert await repository.claim_pending_request(item.id) is None
+    assert claimed.answer is not None
+    assert claimed.answer.text == "Исправление готово"
+    assert claimed.answer.image_file_id == "answer-image"
+    assert await repository.claim_answered_request(item.id) is None
 
     await repository.complete_request(item.id, 456, "Администратор")
-    assert await repository.claim_pending_request(item.id) is None
+    assert await repository.claim_answered_request(item.id) is None
 
     await engine.dispose()
 

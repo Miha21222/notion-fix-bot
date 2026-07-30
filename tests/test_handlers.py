@@ -20,6 +20,7 @@ def test_scale_value_accepts_only_values_from_one_to_five() -> None:
 
 def test_request_id_accepts_only_positive_integer() -> None:
     assert _request_id("complete:42") == 42
+    assert _request_id("answer:42") == 42
     assert _request_id("complete:0") is None
     assert _request_id("complete:nope") is None
 
@@ -53,42 +54,73 @@ async def test_starting_form_removes_default_menu_button() -> None:
         from_user=SimpleNamespace(id=123),
         answer=AsyncMock(),
     )
-    state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
+    state = SimpleNamespace(
+        clear=AsyncMock(),
+        update_data=AsyncMock(),
+        set_state=AsyncMock(),
+    )
     repository = SimpleNamespace(get_user=AsyncMock(return_value=SimpleNamespace(id=1)))
 
     await handler.request_start(message, state, repository)
 
     first_reply_markup = message.answer.await_args_list[0].kwargs["reply_markup"]
     assert isinstance(first_reply_markup, ReplyKeyboardRemove)
+    state.update_data.assert_awaited_once_with(max_step=1)
     assert message.answer.await_count == 2
 
 
-def test_initial_screenshot_keyboard_only_has_skip_button() -> None:
-    callback_data = [
+def test_screenshot_keyboards_include_back_navigation() -> None:
+    initial_data = [
         button.callback_data
         for row in handler.kb.screenshots_skip_keyboard.inline_keyboard
         for button in row
     ]
-
-    assert callback_data == ["screens:skip"]
-
-
-def test_screenshot_done_keyboard_only_appears_after_upload() -> None:
-    callback_data = [
+    uploaded_data = [
         button.callback_data
         for row in handler.kb.screenshots_done_keyboard.inline_keyboard
         for button in row
     ]
 
-    assert callback_data == ["screens:done"]
+    assert initial_data == ["screens:skip", "nav:3"]
+    assert uploaded_data == ["screens:done", "screens:clear", "nav:3"]
 
 
-async def test_screenshots_can_be_skipped() -> None:
+def test_forward_navigation_only_appears_for_revisited_steps() -> None:
+    first_visit = handler.kb.scale_keyboard("importance", 2, can_next=False)
+    revisit = handler.kb.scale_keyboard("importance", 2, can_next=True)
+
+    first_callbacks = [
+        button.callback_data for row in first_visit.inline_keyboard for button in row
+    ]
+    revisit_callbacks = [button.callback_data for row in revisit.inline_keyboard for button in row]
+
+    assert "nav:3" not in first_callbacks
+    assert "nav:3" in revisit_callbacks
+    assert "nav:1" in first_callbacks
+
+
+async def test_screenshots_can_be_skipped_and_advance_to_description() -> None:
     callback = SimpleNamespace(message=None, answer=AsyncMock())
-    state = SimpleNamespace(update_data=AsyncMock(), set_state=AsyncMock())
+    state = SimpleNamespace(
+        update_data=AsyncMock(),
+        set_state=AsyncMock(),
+        get_data=AsyncMock(return_value={"max_step": 4, "screenshots": []}),
+    )
 
     await handler.screenshots_skipped(callback, state)
 
-    state.update_data.assert_awaited_once_with(screenshots=[])
-    state.set_state.assert_awaited_once_with(handler.RequestForm.description)
+    assert state.update_data.await_args_list[0].kwargs == {"screenshots": []}
+    assert state.update_data.await_args_list[1].kwargs == {"max_step": 5}
     callback.answer.assert_awaited_once_with()
+
+
+async def test_navigation_rejects_skipping_an_unvisited_step() -> None:
+    callback = SimpleNamespace(data="nav:3", message=None, answer=AsyncMock())
+    state = SimpleNamespace(
+        get_state=AsyncMock(return_value=handler.RequestForm.importance.state),
+        get_data=AsyncMock(return_value={"max_step": 2, "importance": 4}),
+    )
+
+    await handler.navigate_form(callback, state)
+
+    callback.answer.assert_awaited_once_with("Сначала заполните текущий шаг", show_alert=True)

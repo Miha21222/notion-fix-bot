@@ -11,3 +11,9 @@ class RequestForm(StatesGroup):
     change_type = State()
     screenshots = State()
     description = State()
+    review = State()
+
+
+class AnswerForm(StatesGroup):
+    text = State()
+    image = State()

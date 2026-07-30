@@ -10,6 +10,21 @@ RequestPublisher = publisher.RequestPublisher
 Settings = config.Settings
 User = models.User
 format_request = publisher.format_request
+request_hashtag = publisher.request_hashtag
+
+
+def _settings() -> object:
+    return Settings(
+        bot_token="token",
+        database_url="sqlite+aiosqlite://",
+        target_chat_id=-1001,
+        pending_topic_id=3,
+        closed_topic_id=5,
+    )
+
+
+def test_request_hashtag_is_clickable_telegram_format() -> None:
+    assert request_hashtag(123) == "#request_123"
 
 
 def test_format_request_is_russian_and_escapes_html() -> None:
@@ -33,7 +48,7 @@ def test_format_request_is_russian_and_escapes_html() -> None:
     text = format_request(item, user)
 
     assert "Новая заявка" in text
-    assert "Номер:</b> #7" in text
+    assert "Заявка:</b> #request_7" in text
     assert "Новая функция" in text
     assert "&lt;Иванов&gt;" in text
     assert "&lt;новый&gt;" in text
@@ -60,6 +75,7 @@ def test_closed_request_contains_executor() -> None:
     text = format_request(item, user, closed_by="Пётр")
 
     assert "Заявка выполнена" in text
+    assert "#request_8" in text
     assert "Выполнил(а):</b> Пётр" in text
 
 
@@ -71,16 +87,7 @@ async def test_pending_request_is_one_captioned_screenshot_album() -> None:
             return_value=[SimpleNamespace(message_id=10), SimpleNamespace(message_id=11)]
         ),
     )
-    service = RequestPublisher(
-        bot,
-        Settings(
-            bot_token="token",
-            database_url="sqlite+aiosqlite://",
-            target_chat_id=-1001,
-            pending_topic_id=3,
-            closed_topic_id=5,
-        ),
-    )
+    service = RequestPublisher(bot, _settings())
     user = User(
         id=1,
         tg_id=123,
@@ -101,8 +108,9 @@ async def test_pending_request_is_one_captioned_screenshot_album() -> None:
     message_ids = await service.publish_pending(item, user)
 
     assert message_ids == [10, 11, 12]
-    assert bot.send_message.await_args.kwargs["text"] == "Управление заявкой #9"
-    assert bot.send_message.await_args.kwargs["reply_markup"] is not None
+    assert bot.send_message.await_args.kwargs["text"] == "Управление #request_9"
+    controls = bot.send_message.await_args.kwargs["reply_markup"]
+    assert controls.inline_keyboard[0][0].callback_data == "answer:9"
     media = bot.send_media_group.await_args.kwargs["media"]
     assert [photo.media for photo in media] == ["file-1", "file-2"]
     assert "Исправить заголовок страницы" in media[0].caption
@@ -120,16 +128,7 @@ async def test_pending_request_without_screenshots_is_sent_as_text() -> None:
         send_photo=AsyncMock(),
         send_media_group=AsyncMock(),
     )
-    service = RequestPublisher(
-        bot,
-        Settings(
-            bot_token="token",
-            database_url="sqlite+aiosqlite://",
-            target_chat_id=-1001,
-            pending_topic_id=3,
-            closed_topic_id=5,
-        ),
-    )
+    service = RequestPublisher(bot, _settings())
     user = User(
         id=1,
         tg_id=123,
@@ -155,3 +154,26 @@ async def test_pending_request_without_screenshots_is_sent_as_text() -> None:
     assert request_call.kwargs["parse_mode"] == "HTML"
     assert bot.send_photo.await_count == 0
     assert bot.send_media_group.await_count == 0
+
+
+async def test_answer_is_a_real_reply_and_enables_completion() -> None:
+    reply = SimpleNamespace(message_id=33)
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=reply), send_photo=AsyncMock())
+    service = RequestPublisher(bot, _settings())
+    item = ChangeRequest(
+        id=11,
+        user_id=1,
+        urgency=3,
+        importance=4,
+        change_type="feature",
+        description="Добавить новый раздел",
+        screenshot_file_ids="[]",
+    )
+
+    result = await service.publish_answer(item, "Готово", None, "Администратор", 10)
+
+    assert result is reply
+    call = bot.send_message.await_args.kwargs
+    assert call["reply_parameters"].message_id == 10
+    assert "#request_11" in call["text"]
+    assert call["reply_markup"].inline_keyboard[0][0].callback_data == "complete:11"

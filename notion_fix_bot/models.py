@@ -43,6 +43,31 @@ class ChangeRequest(Base):
     completed_by_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="requests")
+    answer: Mapped["RequestAnswer | None"] = relationship(
+        back_populates="request",
+        uselist=False,
+    )
+
+
+class RequestAnswer(Base):
+    __tablename__ = "request_answers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(
+        ForeignKey("change_requests.id"),
+        unique=True,
+        index=True,
+    )
+    text: Mapped[str] = mapped_column(Text)
+    image_file_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    answered_by_tg_id: Mapped[int] = mapped_column(BigInteger)
+    answered_by_name: Mapped[str] = mapped_column(String(150))
+    reply_message_id: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.UTC)
+    )
+
+    request: Mapped[ChangeRequest] = relationship(back_populates="answer")
 
 
 def create_engine_and_session(
