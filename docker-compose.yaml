@@ -1,0 +1,23 @@
+services:
+  bot:
+    image: notion-fix-bot:latest
+    build:
+      context: .
+    restart: unless-stopped
+    init: true
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?BOT_TOKEN is required}
+      DATABASE_URL: sqlite+aiosqlite:////data/notion_fix.db
+      TARGET_CHAT_ID: ${TARGET_CHAT_ID:--1004222168262}
+      PENDING_TOPIC_ID: ${PENDING_TOPIC_ID:-3}
+      CLOSED_TOPIC_ID: ${CLOSED_TOPIC_ID:-5}
+    volumes:
+      - bot_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  bot_data:

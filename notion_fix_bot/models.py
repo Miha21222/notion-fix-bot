@@ -1,0 +1,57 @@
+import datetime as dt
+
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(AsyncAttrs, DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tg_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    full_name: Mapped[str] = mapped_column(String(150))
+    phone_number: Mapped[str] = mapped_column(String(32))
+    registered_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.UTC)
+    )
+    requests: Mapped[list["ChangeRequest"]] = relationship(back_populates="user")
+
+
+class ChangeRequest(Base):
+    __tablename__ = "change_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    urgency: Mapped[int] = mapped_column(Integer)
+    importance: Mapped[int] = mapped_column(Integer)
+    change_type: Mapped[str] = mapped_column(String(16))
+    description: Mapped[str] = mapped_column(Text)
+    screenshot_file_ids: Mapped[str] = mapped_column(Text)
+    pending_message_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.UTC)
+    )
+    completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_by_tg_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    completed_by_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="requests")
+
+
+def create_engine_and_session(
+    database_url: str,
+) -> tuple[AsyncEngine, async_sessionmaker]:
+    engine = create_async_engine(database_url)
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def init_models(engine: AsyncEngine) -> None:
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)

@@ -1,0 +1,36 @@
+[project]
+name = "notion-fix-bot"
+version = "0.1.0"
+description = "Telegram-бот для приема заявок на изменения в Notion"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "aiogram>=3.24.0,<4",
+  "aiosqlite>=0.22.1,<1",
+  "python-dotenv>=1.2.1,<2",
+  "sqlalchemy>=2.0.46,<3",
+]
+
+[project.scripts]
+notion-fix-bot = "notion_fix_bot.run:cli"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["notion_fix_bot*"]
+
+[dependency-groups]
+dev = ["pytest>=8.3.5,<9", "pytest-asyncio>=0.25.3,<1", "ruff>=0.11.0,<1"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]

@@ -1,0 +1,14 @@
+.git
+.codegraph
+.env
+.venv
+.pytest_cache
+.ruff_cache
+__pycache__
+*.py[cod]
+*.db
+*.db-*
+*.egg-info
+build
+dist
+tests
