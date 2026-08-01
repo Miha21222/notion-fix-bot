@@ -105,20 +105,6 @@ class RequestPublisher:
             reply_markup=complete_keyboard(item.id),
         )
 
-    async def enable_complete(self, request_id: int, control_message_id: int) -> None:
-        await self._bot.edit_message_reply_markup(
-            chat_id=self._settings.target_chat_id,
-            message_id=control_message_id,
-            reply_markup=complete_keyboard(request_id),
-        )
-
-    async def restore_answer(self, request_id: int, control_message_id: int) -> None:
-        await self._bot.edit_message_reply_markup(
-            chat_id=self._settings.target_chat_id,
-            message_id=control_message_id,
-            reply_markup=answer_keyboard(request_id),
-        )
-
     async def publish_closed(
         self,
         item: ChangeRequest,

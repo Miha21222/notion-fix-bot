@@ -50,9 +50,18 @@ async def test_registration_extracts_profile_data_from_telegram() -> None:
 
 
 async def test_starting_form_removes_default_menu_button() -> None:
+    bot = SimpleNamespace(delete_message=AsyncMock())
     message = SimpleNamespace(
+        message_id=1,
+        chat=SimpleNamespace(id=123),
+        bot=bot,
         from_user=SimpleNamespace(id=123),
-        answer=AsyncMock(),
+        answer=AsyncMock(
+            side_effect=[
+                SimpleNamespace(message_id=2),
+                SimpleNamespace(message_id=3),
+            ]
+        ),
     )
     state = SimpleNamespace(
         clear=AsyncMock(),
@@ -65,7 +74,9 @@ async def test_starting_form_removes_default_menu_button() -> None:
 
     first_reply_markup = message.answer.await_args_list[0].kwargs["reply_markup"]
     assert isinstance(first_reply_markup, ReplyKeyboardRemove)
-    state.update_data.assert_awaited_once_with(max_step=1)
+    assert state.update_data.await_args_list[0].kwargs == {"max_step": 1}
+    assert state.update_data.await_args_list[1].kwargs == {"form_prompt_message_id": 3}
+    assert [call.kwargs["message_id"] for call in bot.delete_message.await_args_list] == [1, 2]
     assert message.answer.await_count == 2
 
 
@@ -112,6 +123,109 @@ async def test_screenshots_can_be_skipped_and_advance_to_description() -> None:
     assert state.update_data.await_args_list[0].kwargs == {"screenshots": []}
     assert state.update_data.await_args_list[1].kwargs == {"max_step": 5}
     callback.answer.assert_awaited_once_with()
+
+
+async def test_screenshot_upload_reuses_prompt_and_deletes_upload() -> None:
+    bot = SimpleNamespace(delete_message=AsyncMock(), edit_message_text=AsyncMock())
+    message = SimpleNamespace(
+        message_id=20,
+        chat=SimpleNamespace(id=123),
+        bot=bot,
+        photo=[SimpleNamespace(file_id="small"), SimpleNamespace(file_id="large")],
+        answer=AsyncMock(),
+    )
+    state = SimpleNamespace(
+        get_data=AsyncMock(
+            side_effect=[
+                {"screenshots": [], "max_step": 4, "form_prompt_message_id": 10},
+                {
+                    "screenshots": ["large"],
+                    "max_step": 4,
+                    "form_prompt_message_id": 10,
+                },
+                {"form_prompt_message_id": 10},
+            ]
+        ),
+        update_data=AsyncMock(),
+        set_state=AsyncMock(),
+    )
+
+    await handler.screenshot_received(message, state)
+
+    bot.delete_message.assert_awaited_once_with(chat_id=123, message_id=20)
+    assert bot.edit_message_text.await_args.kwargs["message_id"] == 10
+    assert "1/20" in bot.edit_message_text.await_args.kwargs["text"]
+    message.answer.assert_not_awaited()
+
+
+async def test_answer_text_reuses_prompt_and_deletes_input() -> None:
+    bot = SimpleNamespace(delete_message=AsyncMock(), edit_message_text=AsyncMock())
+    message = SimpleNamespace(
+        message_id=20,
+        chat=SimpleNamespace(id=-1001),
+        bot=bot,
+        text="Исправление готово",
+        answer=AsyncMock(),
+    )
+    state = SimpleNamespace(
+        get_data=AsyncMock(return_value={"answer_prompt_message_id": 10}),
+        update_data=AsyncMock(),
+        set_state=AsyncMock(),
+    )
+
+    await handler.answer_text_received(message, state)
+
+    bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=20)
+    assert bot.edit_message_text.await_args.kwargs["message_id"] == 10
+    assert "изображение" in bot.edit_message_text.await_args.kwargs["text"]
+    message.answer.assert_not_awaited()
+
+
+async def test_finalized_answer_cleans_prompt_upload_and_old_control() -> None:
+    bot = SimpleNamespace(delete_message=AsyncMock())
+    message = SimpleNamespace(
+        message_id=20,
+        chat=SimpleNamespace(id=-1001),
+        bot=bot,
+        answer=AsyncMock(),
+    )
+    responder = SimpleNamespace(id=456, full_name="Администратор")
+    state = SimpleNamespace(
+        get_data=AsyncMock(
+            return_value={
+                "answer_request_id": 7,
+                "answer_control_message_id": 11,
+                "answer_reply_to_message_id": 10,
+                "answer_prompt_message_id": 12,
+                "answer_text": "Исправление готово",
+            }
+        ),
+        clear=AsyncMock(),
+    )
+    item = SimpleNamespace(id=7)
+    repository = SimpleNamespace(
+        claim_request_for_answer=AsyncMock(return_value=item),
+        save_answer=AsyncMock(),
+        release_answer=AsyncMock(),
+    )
+    publisher = SimpleNamespace(
+        publish_answer=AsyncMock(return_value=SimpleNamespace(message_id=30)),
+        delete_message=AsyncMock(),
+    )
+
+    await handler._finalize_answer(
+        message,
+        responder,
+        state,
+        repository,
+        publisher,
+        image_file_id="image-id",
+    )
+
+    publisher.delete_message.assert_awaited_once_with(11)
+    assert [call.kwargs["message_id"] for call in bot.delete_message.await_args_list] == [20, 12]
+    state.clear.assert_awaited_once_with()
+    message.answer.assert_not_awaited()
 
 
 async def test_navigation_rejects_skipping_an_unvisited_step() -> None:

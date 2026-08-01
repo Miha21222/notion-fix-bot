@@ -33,6 +33,13 @@ STATE_STEPS = {state.state: step for step, state in FORM_STATES.items()}
 async def _show_start(message: Message, state: FSMContext, repository: Repository) -> None:
     if message.from_user is None:
         return
+    data = await state.get_data()
+    stale_ids = [message.message_id]
+    for key in ("form_prompt_message_id", "answer_prompt_message_id"):
+        message_id = data.get(key)
+        if isinstance(message_id, int):
+            stale_ids.append(message_id)
+    await _delete_messages(message, stale_ids)
     await state.clear()
     user = await repository.get_user(message.from_user.id)
     if user is None:
@@ -56,8 +63,6 @@ async def start_handler(message: Message, state: FSMContext, repository: Reposit
 
 @router.message(F.text == kb.CANCEL_BUTTON, F.chat.type == "private")
 async def cancel_handler(message: Message, state: FSMContext, repository: Repository) -> None:
-    await state.clear()
-    await message.answer("Действие отменено.", reply_markup=ReplyKeyboardRemove())
     await _show_start(message, state, repository)
 
 
@@ -96,11 +101,16 @@ async def request_start(message: Message, state: FSMContext, repository: Reposit
     await state.clear()
     await state.update_data(max_step=1)
     await state.set_state(RequestForm.urgency)
-    await message.answer("Заполнение заявки начато.", reply_markup=ReplyKeyboardRemove())
-    await message.answer(
+    keyboard_removal = await message.answer(
+        "Заполнение заявки начато.",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    prompt = await message.answer(
         "1/5. Оцените срочность изменения от 1 до 5, где 5 — максимально срочно:",
         reply_markup=kb.scale_keyboard("urgency", 1),
     )
+    await state.update_data(form_prompt_message_id=prompt.message_id)
+    await _delete_messages(message, [message.message_id, keyboard_removal.message_id])
 
 
 @router.callback_query(RequestForm.urgency, F.data.startswith("urgency:"))
@@ -144,23 +154,19 @@ async def screenshot_received(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     screenshots = list(data.get("screenshots", []))
     if len(screenshots) >= 20:
-        await message.answer(
-            "Можно добавить не более 20 скриншотов. Нажмите кнопку завершения.",
-            reply_markup=kb.screenshots_keyboard(
-                has_screenshots=True,
-                can_next=_safe_int(data.get("max_step"), 4) > 4,
-            ),
+        await _delete_messages(message, [message.message_id])
+        await _render_form_step(
+            message,
+            state,
+            4,
+            edit=False,
+            notice="Можно добавить не более 20 скриншотов.",
         )
         return
     screenshots.append(message.photo[-1].file_id)
     await state.update_data(screenshots=screenshots)
-    await message.answer(
-        f"Скриншот добавлен ({len(screenshots)}/20). Можно отправить ещё.",
-        reply_markup=kb.screenshots_keyboard(
-            has_screenshots=True,
-            can_next=_safe_int(data.get("max_step"), 4) > 4,
-        ),
-    )
+    await _delete_messages(message, [message.message_id])
+    await _render_form_step(message, state, 4, edit=False)
 
 
 @router.callback_query(RequestForm.screenshots, F.data == "screens:done")
@@ -188,14 +194,13 @@ async def screenshots_cleared(callback: CallbackQuery, state: FSMContext) -> Non
 
 @router.message(RequestForm.screenshots)
 async def screenshot_invalid(message: Message, state: FSMContext) -> None:
-    data = await state.get_data()
-    has_screenshots = bool(data.get("screenshots"))
-    await message.answer(
-        "Отправьте изображение как фото или используйте кнопку ниже.",
-        reply_markup=kb.screenshots_keyboard(
-            has_screenshots=has_screenshots,
-            can_next=_safe_int(data.get("max_step"), 4) > 4,
-        ),
+    await _delete_messages(message, [message.message_id])
+    await _render_form_step(
+        message,
+        state,
+        4,
+        edit=False,
+        notice="Отправьте изображение как фото или используйте кнопку ниже.",
     )
 
 
@@ -203,18 +208,31 @@ async def screenshot_invalid(message: Message, state: FSMContext) -> None:
 async def description_received(message: Message, state: FSMContext) -> None:
     description = (message.text or "").strip()
     if not 10 <= len(description) <= DESCRIPTION_MAX_LENGTH:
-        await message.answer(
-            f"Описание должно содержать от 10 до {DESCRIPTION_MAX_LENGTH} символов."
+        await _delete_messages(message, [message.message_id])
+        await _render_form_step(
+            message,
+            state,
+            5,
+            edit=False,
+            notice=f"Описание должно содержать от 10 до {DESCRIPTION_MAX_LENGTH} символов.",
         )
         return
     await state.update_data(description=description, max_step=6)
     await state.set_state(RequestForm.review)
+    await _delete_messages(message, [message.message_id])
     await _render_form_step(message, state, 6, edit=False)
 
 
 @router.message(RequestForm.description)
-async def description_invalid(message: Message) -> None:
-    await message.answer("Отправьте описание обычным текстовым сообщением.")
+async def description_invalid(message: Message, state: FSMContext) -> None:
+    await _delete_messages(message, [message.message_id])
+    await _render_form_step(
+        message,
+        state,
+        5,
+        edit=False,
+        notice="Отправьте описание обычным текстовым сообщением.",
+    )
 
 
 @router.callback_query(F.data.startswith("nav:"))
@@ -277,12 +295,13 @@ async def submit_request(
         await callback.answer()
         return
     await repository.set_pending_message_ids(item.id, message_ids)
-    await state.clear()
     await callback.message.answer(
         f"✅ Заявка #request_{item.id} отправлена!",
         reply_markup=kb.main_menu,
     )
     await callback.answer("Заявка отправлена")
+    await _delete_messages(callback.message, [callback.message.message_id])
+    await state.clear()
 
 
 @router.callback_query(F.data.startswith("answer:"))
@@ -305,11 +324,11 @@ async def answer_request_started(
         await callback.answer("Заявка уже обработана", show_alert=True)
         return
     if item.status == "answered" and item.answer is not None:
+        await callback.answer("Ответ уже сохранён; используйте кнопку под ответом", show_alert=True)
         try:
-            await publisher.enable_complete(request_id, callback.message.message_id)
+            await publisher.delete_message(callback.message.message_id)
         except TelegramAPIError:
-            logger.exception("Не удалось восстановить кнопку завершения заявки %s", request_id)
-        await callback.answer("Ответ уже сохранён; теперь заявку можно завершить", show_alert=True)
+            logger.debug("Не удалось удалить устаревшую кнопку заявки %s", request_id)
         return
     if item.status != "pending":
         await callback.answer("Другой пользователь уже добавляет ответ", show_alert=True)
@@ -318,6 +337,10 @@ async def answer_request_started(
     if not message_ids:
         await callback.answer("Не найдено исходное сообщение", show_alert=True)
         return
+    previous_data = await state.get_data()
+    previous_prompt_id = previous_data.get("answer_prompt_message_id")
+    if isinstance(previous_prompt_id, int):
+        await _delete_messages(callback.message, [previous_prompt_id])
     await state.clear()
     await state.update_data(
         answer_request_id=request_id,
@@ -325,29 +348,46 @@ async def answer_request_started(
         answer_reply_to_message_id=message_ids[0],
     )
     await state.set_state(AnswerForm.text)
-    await callback.message.answer(
+    prompt = await callback.message.answer(
         f"Введите текст ответа на #request_{request_id} (до {ANSWER_MAX_LENGTH} символов)."
     )
+    await state.update_data(answer_prompt_message_id=prompt.message_id)
     await callback.answer()
 
 
 @router.message(AnswerForm.text, F.text)
 async def answer_text_received(message: Message, state: FSMContext) -> None:
     answer_text = (message.text or "").strip()
+    await _delete_messages(message, [message.message_id])
     if not 1 <= len(answer_text) <= ANSWER_MAX_LENGTH:
-        await message.answer(f"Ответ должен содержать от 1 до {ANSWER_MAX_LENGTH} символов.")
+        await _edit_tracked_prompt(
+            message,
+            state,
+            "answer_prompt_message_id",
+            f"⚠️ Ответ должен содержать от 1 до {ANSWER_MAX_LENGTH} символов.\n\n"
+            "Введите текст ответа ещё раз.",
+        )
         return
     await state.update_data(answer_text=answer_text)
     await state.set_state(AnswerForm.image)
-    await message.answer(
+    await _edit_tracked_prompt(
+        message,
+        state,
+        "answer_prompt_message_id",
         "Прикрепите одно изображение к ответу или продолжите без изображения.",
-        reply_markup=kb.answer_image_keyboard(),
+        kb.answer_image_keyboard(),
     )
 
 
 @router.message(AnswerForm.text)
-async def answer_text_invalid(message: Message) -> None:
-    await message.answer("Отправьте ответ обычным текстовым сообщением.")
+async def answer_text_invalid(message: Message, state: FSMContext) -> None:
+    await _delete_messages(message, [message.message_id])
+    await _edit_tracked_prompt(
+        message,
+        state,
+        "answer_prompt_message_id",
+        "⚠️ Отправьте ответ обычным текстовым сообщением.\n\nВведите текст ответа.",
+    )
 
 
 @router.message(AnswerForm.image, F.photo)
@@ -392,17 +432,24 @@ async def answer_image_skipped(
 
 @router.callback_query(AnswerForm.image, F.data == "answer:cancel")
 async def answer_cancelled(callback: CallbackQuery, state: FSMContext) -> None:
+    if isinstance(callback.message, Message):
+        data = await state.get_data()
+        prompt_id = data.get("answer_prompt_message_id")
+        if isinstance(prompt_id, int):
+            await _delete_messages(callback.message, [prompt_id])
     await state.clear()
     await callback.answer("Ответ отменён")
-    if isinstance(callback.message, Message):
-        await callback.message.answer("Добавление ответа отменено.")
 
 
 @router.message(AnswerForm.image)
-async def answer_image_invalid(message: Message) -> None:
-    await message.answer(
-        "Отправьте одно изображение как фото или нажмите «Без изображения».",
-        reply_markup=kb.answer_image_keyboard(),
+async def answer_image_invalid(message: Message, state: FSMContext) -> None:
+    await _delete_messages(message, [message.message_id])
+    await _edit_tracked_prompt(
+        message,
+        state,
+        "answer_prompt_message_id",
+        "⚠️ Отправьте одно изображение как фото или нажмите «Без изображения».",
+        kb.answer_image_keyboard(),
     )
 
 
@@ -451,6 +498,43 @@ async def complete_request(
     await callback.answer("Заявка перенесена в выполненные")
 
 
+async def _delete_messages(message: Message, message_ids: list[int]) -> None:
+    bot = message.bot
+    if bot is None:
+        return
+    for message_id in dict.fromkeys(message_ids):
+        try:
+            await bot.delete_message(chat_id=message.chat.id, message_id=message_id)
+        except TelegramAPIError:
+            logger.debug("Не удалось удалить устаревшее сообщение %s", message_id)
+
+
+async def _edit_tracked_prompt(
+    message: Message,
+    state: FSMContext,
+    key: str,
+    text: str,
+    reply_markup: Any | None = None,
+) -> int:
+    data = await state.get_data()
+    prompt_id = data.get(key)
+    bot = message.bot
+    if isinstance(prompt_id, int) and bot is not None:
+        try:
+            await bot.edit_message_text(
+                chat_id=message.chat.id,
+                message_id=prompt_id,
+                text=text,
+                reply_markup=reply_markup,
+            )
+            return prompt_id
+        except TelegramAPIError:
+            logger.debug("Не удалось обновить сообщение %s; создаю новое", prompt_id)
+    prompt = await message.answer(text, reply_markup=reply_markup)
+    await state.update_data({key: prompt.message_id})
+    return prompt.message_id
+
+
 async def _advance_form(callback: CallbackQuery, state: FSMContext, target_step: int) -> None:
     data = await state.get_data()
     await state.update_data(max_step=max(_safe_int(data.get("max_step"), 1), target_step))
@@ -465,6 +549,7 @@ async def _render_form_step(
     step: int,
     *,
     edit: bool = True,
+    notice: str | None = None,
 ) -> None:
     data = await state.get_data()
     max_step = _safe_int(data.get("max_step"), step)
@@ -507,10 +592,18 @@ async def _render_form_step(
     else:
         text = _format_review(data)
         markup = kb.review_keyboard
+    if notice:
+        text = f"⚠️ {notice}\n\n{text}"
     if edit:
         await message.edit_text(text, reply_markup=markup)
     else:
-        await message.answer(text, reply_markup=markup)
+        await _edit_tracked_prompt(
+            message,
+            state,
+            "form_prompt_message_id",
+            text,
+            markup,
+        )
 
 
 async def _finalize_answer(
@@ -576,13 +669,17 @@ async def _finalize_answer(
             await callback.answer("Не удалось сохранить ответ", show_alert=True)
         return
     try:
-        await publisher.enable_complete(request_id, control_message_id)
+        await publisher.delete_message(control_message_id)
     except TelegramAPIError:
-        logger.exception("Не удалось обновить основную кнопку заявки %s", request_id)
-    await state.clear()
-    await message.answer("✅ Ответ сохранён. Теперь заявку можно отметить выполненной.")
+        logger.debug("Не удалось удалить устаревшую кнопку заявки %s", request_id)
     if callback:
         await callback.answer("Ответ сохранён")
+    prompt_id = data.get("answer_prompt_message_id")
+    cleanup_ids = [message.message_id]
+    if isinstance(prompt_id, int):
+        cleanup_ids.append(prompt_id)
+    await _delete_messages(message, cleanup_ids)
+    await state.clear()
 
 
 def _step_is_complete(step: int, data: dict[str, Any]) -> bool:
