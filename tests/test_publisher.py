@@ -24,7 +24,7 @@ def _settings() -> object:
 
 
 def test_request_hashtag_is_clickable_telegram_format() -> None:
-    assert request_hashtag(123) == "#request_123"
+    assert request_hashtag(123) == "#заявка_123"
 
 
 def test_format_request_is_russian_and_escapes_html() -> None:
@@ -48,7 +48,7 @@ def test_format_request_is_russian_and_escapes_html() -> None:
     text = format_request(item, user)
 
     assert "Новая заявка" in text
-    assert "Заявка:</b> #request_7" in text
+    assert "Заявка:</b> #заявка_7" in text
     assert "Новая функция" in text
     assert "&lt;Иванов&gt;" in text
     assert "&lt;новый&gt;" in text
@@ -75,7 +75,7 @@ def test_closed_request_contains_executor() -> None:
     text = format_request(item, user, closed_by="Пётр")
 
     assert "Заявка выполнена" in text
-    assert "#request_8" in text
+    assert "#заявка_8" in text
     assert "Выполнил(а):</b> Пётр" in text
 
 
@@ -108,7 +108,7 @@ async def test_pending_request_is_one_captioned_screenshot_album() -> None:
     message_ids = await service.publish_pending(item, user)
 
     assert message_ids == [10, 11, 12]
-    assert bot.send_message.await_args.kwargs["text"] == "Управление #request_9"
+    assert bot.send_message.await_args.kwargs["text"] == "Управление #заявка_9"
     controls = bot.send_message.await_args.kwargs["reply_markup"]
     assert controls.inline_keyboard[0][0].callback_data == "answer:9"
     media = bot.send_media_group.await_args.kwargs["media"]
@@ -175,5 +175,37 @@ async def test_answer_is_a_real_reply_and_enables_completion() -> None:
     assert result is reply
     call = bot.send_message.await_args.kwargs
     assert call["reply_parameters"].message_id == 10
-    assert "#request_11" in call["text"]
+    assert "#заявка_11" in call["text"]
     assert call["reply_markup"].inline_keyboard[0][0].callback_data == "complete:11"
+
+
+async def test_completion_notification_contains_answer_and_attached_image() -> None:
+    bot = SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock())
+    service = RequestPublisher(bot, _settings())
+
+    await service.notify_completed(
+        user_tg_id=123,
+        request_id=12,
+        answer_text="Готово <проверьте>",
+        image_file_id="answer-image",
+    )
+
+    bot.send_message.assert_not_awaited()
+    call = bot.send_photo.await_args.kwargs
+    assert call["chat_id"] == 123
+    assert call["photo"] == "answer-image"
+    assert "#заявка_12" in call["caption"]
+    assert "Готово &lt;проверьте&gt;" in call["caption"]
+    assert call["parse_mode"] == "HTML"
+
+
+async def test_completion_notification_without_image_still_contains_full_answer() -> None:
+    bot = SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock())
+    service = RequestPublisher(bot, _settings())
+
+    await service.notify_completed(123, 13, "Полный ответ", None)
+
+    bot.send_photo.assert_not_awaited()
+    call = bot.send_message.await_args.kwargs
+    assert "#заявка_13" in call["text"]
+    assert "Полный ответ" in call["text"]

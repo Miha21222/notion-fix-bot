@@ -45,8 +45,10 @@ async def test_request_requires_answer_before_completion(tmp_path: Path) -> None
         answered_by_tg_id=456,
         answered_by_name="Администратор",
         reply_message_id=13,
+        admin_message_ids=[14, 15],
     )
     assert answer.reply_message_id == 13
+    assert decode_json_list(answer.admin_message_ids) == [14, 15]
 
     claimed = await repository.claim_answered_request(item.id)
     assert claimed is not None
