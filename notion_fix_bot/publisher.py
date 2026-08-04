@@ -17,7 +17,7 @@ TYPE_LABELS = {"fix": "🐞 Исправление", "feature": "✨ Новая 
 
 
 def request_hashtag(request_id: int) -> str:
-    return f"#request_{request_id}"
+    return f"#заявка_{request_id}"
 
 
 def format_request(item: ChangeRequest, user: User, *, closed_by: str | None = None) -> str:
@@ -156,17 +156,32 @@ class RequestPublisher:
         user_tg_id: int,
         request_id: int,
         answer_text: str,
+        image_file_id: str | None,
     ) -> None:
+        notification = "\n".join(
+            [
+                f"✅ <b>Ваша заявка {request_hashtag(request_id)} выполнена</b>",
+                "",
+                "💬 <b>Ответ:</b>",
+                html.escape(answer_text),
+            ]
+        )
         try:
-            await self._bot.send_message(
-                chat_id=user_tg_id,
-                text=(
-                    f"✅ Ваша заявка {request_hashtag(request_id)} выполнена.\n\n"
-                    f"Ответ:\n{answer_text}"
-                ),
-            )
+            if image_file_id:
+                await self._bot.send_photo(
+                    chat_id=user_tg_id,
+                    photo=image_file_id,
+                    caption=notification,
+                    parse_mode="HTML",
+                )
+            else:
+                await self._bot.send_message(
+                    chat_id=user_tg_id,
+                    text=notification,
+                    parse_mode="HTML",
+                )
         except TelegramAPIError:
-            logger.info("Не удалось уведомить пользователя %s", user_tg_id)
+            logger.exception("Не удалось уведомить пользователя %s", user_tg_id)
 
     async def delete_pending(self, message_ids: Sequence[int]) -> None:
         for start in range(0, len(message_ids), 100):

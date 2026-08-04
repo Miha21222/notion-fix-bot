@@ -63,6 +63,7 @@ class RequestAnswer(Base):
     answered_by_tg_id: Mapped[int] = mapped_column(BigInteger)
     answered_by_name: Mapped[str] = mapped_column(String(150))
     reply_message_id: Mapped[int] = mapped_column(BigInteger)
+    admin_message_ids: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime, default=lambda: dt.datetime.now(dt.UTC)
     )
@@ -80,3 +81,13 @@ def create_engine_and_session(
 async def init_models(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        columns = (
+            (await connection.exec_driver_sql("PRAGMA table_info(request_answers)"))
+            .mappings()
+            .all()
+        )
+        if "admin_message_ids" not in {column["name"] for column in columns}:
+            await connection.exec_driver_sql(
+                "ALTER TABLE request_answers "
+                "ADD COLUMN admin_message_ids TEXT NOT NULL DEFAULT '[]'"
+            )

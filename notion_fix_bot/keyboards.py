@@ -114,10 +114,21 @@ def answer_keyboard(request_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def answer_text_keyboard(*, can_next: bool = False) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if can_next:
+        rows.append(
+            [InlineKeyboardButton(text="Вперёд к изображению ➡️", callback_data="answer-nav:image")]
+        )
+    rows.append([InlineKeyboardButton(text="❌ Отменить ответ", callback_data="answer:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def answer_image_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="⏭ Без изображения", callback_data="answer-image:skip")],
+            [InlineKeyboardButton(text="⬅️ Изменить текст", callback_data="answer-nav:text")],
             [InlineKeyboardButton(text="❌ Отменить ответ", callback_data="answer:cancel")],
         ]
     )

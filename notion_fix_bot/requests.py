@@ -115,6 +115,7 @@ class Repository:
         answered_by_tg_id: int,
         answered_by_name: str,
         reply_message_id: int,
+        admin_message_ids: Sequence[int],
     ) -> RequestAnswer:
         answer = RequestAnswer(
             request_id=request_id,
@@ -123,6 +124,7 @@ class Repository:
             answered_by_tg_id=answered_by_tg_id,
             answered_by_name=answered_by_name,
             reply_message_id=reply_message_id,
+            admin_message_ids=json.dumps(list(admin_message_ids)),
         )
         async with self._session_factory() as session:
             session.add(answer)

@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove, User
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import keyboards as kb
-from .publisher import RequestPublisher
+from .publisher import RequestPublisher, request_hashtag
 from .requests import Repository, decode_json_list
 from .states import AnswerForm, Registration, RequestForm
 
@@ -34,7 +34,7 @@ async def _show_start(message: Message, state: FSMContext, repository: Repositor
     if message.from_user is None:
         return
     data = await state.get_data()
-    stale_ids = [message.message_id]
+    stale_ids: list[int] = []
     for key in ("form_prompt_message_id", "answer_prompt_message_id"):
         message_id = data.get(key)
         if isinstance(message_id, int):
@@ -45,8 +45,9 @@ async def _show_start(message: Message, state: FSMContext, repository: Repositor
     if user is None:
         await state.set_state(Registration.phone)
         await message.answer(
-            "👋 Добро пожаловать! Для быстрой регистрации нажмите кнопку ниже и "
-            "поделитесь своим номером телефона. Имя и данные Telegram заполнятся автоматически.",
+            "👋 Добро пожаловать!\n\n"
+            "Чтобы начать, нажмите кнопку «📱 Поделиться номером» внизу. "
+            "Имя и данные Telegram подтянутся автоматически — вручную ничего вводить не нужно.",
             reply_markup=kb.phone_menu,
         )
         return
@@ -81,7 +82,8 @@ async def registration_phone(message: Message, state: FSMContext, repository: Re
     )
     await state.clear()
     await message.answer(
-        "✅ Регистрация завершена! Теперь можно создать заявку.",
+        "✅ Регистрация завершена!\n\n"
+        "Нажмите «📝 Заполнить заявку» внизу, чтобы создать новую заявку.",
         reply_markup=kb.main_menu,
     )
 
@@ -102,15 +104,18 @@ async def request_start(message: Message, state: FSMContext, repository: Reposit
     await state.update_data(max_step=1)
     await state.set_state(RequestForm.urgency)
     keyboard_removal = await message.answer(
-        "Заполнение заявки начато.",
+        "Заполнение заявки начато. Всего будет 5 коротких шагов.",
         reply_markup=ReplyKeyboardRemove(),
     )
     prompt = await message.answer(
-        "1/5. Оцените срочность изменения от 1 до 5, где 5 — максимально срочно:",
+        "🟢 Шаг 1 из 5 — срочность\n\n"
+        "Насколько быстро нужно внести изменение?\n"
+        "1 — может подождать, 3 — желательно в ближайшее время, 5 — мешает работе прямо сейчас.\n\n"
+        "👇 Нажмите подходящую цифру под этим сообщением.",
         reply_markup=kb.scale_keyboard("urgency", 1),
     )
     await state.update_data(form_prompt_message_id=prompt.message_id)
-    await _delete_messages(message, [message.message_id, keyboard_removal.message_id])
+    await _delete_messages(message, [keyboard_removal.message_id])
 
 
 @router.callback_query(RequestForm.urgency, F.data.startswith("urgency:"))
@@ -154,19 +159,18 @@ async def screenshot_received(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     screenshots = list(data.get("screenshots", []))
     if len(screenshots) >= 20:
-        await _delete_messages(message, [message.message_id])
         await _render_form_step(
             message,
             state,
             4,
             edit=False,
+            replace_prompt=True,
             notice="Можно добавить не более 20 скриншотов.",
         )
         return
     screenshots.append(message.photo[-1].file_id)
     await state.update_data(screenshots=screenshots)
-    await _delete_messages(message, [message.message_id])
-    await _render_form_step(message, state, 4, edit=False)
+    await _render_form_step(message, state, 4, edit=False, replace_prompt=True)
 
 
 @router.callback_query(RequestForm.screenshots, F.data == "screens:done")
@@ -194,7 +198,6 @@ async def screenshots_cleared(callback: CallbackQuery, state: FSMContext) -> Non
 
 @router.message(RequestForm.screenshots)
 async def screenshot_invalid(message: Message, state: FSMContext) -> None:
-    await _delete_messages(message, [message.message_id])
     await _render_form_step(
         message,
         state,
@@ -208,7 +211,6 @@ async def screenshot_invalid(message: Message, state: FSMContext) -> None:
 async def description_received(message: Message, state: FSMContext) -> None:
     description = (message.text or "").strip()
     if not 10 <= len(description) <= DESCRIPTION_MAX_LENGTH:
-        await _delete_messages(message, [message.message_id])
         await _render_form_step(
             message,
             state,
@@ -219,13 +221,11 @@ async def description_received(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(description=description, max_step=6)
     await state.set_state(RequestForm.review)
-    await _delete_messages(message, [message.message_id])
     await _render_form_step(message, state, 6, edit=False)
 
 
 @router.message(RequestForm.description)
 async def description_invalid(message: Message, state: FSMContext) -> None:
-    await _delete_messages(message, [message.message_id])
     await _render_form_step(
         message,
         state,
@@ -296,7 +296,7 @@ async def submit_request(
         return
     await repository.set_pending_message_ids(item.id, message_ids)
     await callback.message.answer(
-        f"✅ Заявка #request_{item.id} отправлена!",
+        f"✅ Заявка {request_hashtag(item.id)} отправлена!",
         reply_markup=kb.main_menu,
     )
     await callback.answer("Заявка отправлена")
@@ -304,7 +304,7 @@ async def submit_request(
     await state.clear()
 
 
-@router.callback_query(F.data.startswith("answer:"))
+@router.callback_query(F.data.regexp(r"^answer:[1-9]\d*$"))
 async def answer_request_started(
     callback: CallbackQuery,
     state: FSMContext,
@@ -349,7 +349,8 @@ async def answer_request_started(
     )
     await state.set_state(AnswerForm.text)
     prompt = await callback.message.answer(
-        f"Введите текст ответа на #request_{request_id} (до {ANSWER_MAX_LENGTH} символов)."
+        f"Введите текст ответа на {request_hashtag(request_id)} (до {ANSWER_MAX_LENGTH} символов).",
+        reply_markup=kb.answer_text_keyboard(),
     )
     await state.update_data(answer_prompt_message_id=prompt.message_id)
     await callback.answer()
@@ -358,7 +359,6 @@ async def answer_request_started(
 @router.message(AnswerForm.text, F.text)
 async def answer_text_received(message: Message, state: FSMContext) -> None:
     answer_text = (message.text or "").strip()
-    await _delete_messages(message, [message.message_id])
     if not 1 <= len(answer_text) <= ANSWER_MAX_LENGTH:
         await _edit_tracked_prompt(
             message,
@@ -368,7 +368,7 @@ async def answer_text_received(message: Message, state: FSMContext) -> None:
             "Введите текст ответа ещё раз.",
         )
         return
-    await state.update_data(answer_text=answer_text)
+    await state.update_data(answer_text=answer_text, answer_text_message_id=message.message_id)
     await state.set_state(AnswerForm.image)
     await _edit_tracked_prompt(
         message,
@@ -381,7 +381,6 @@ async def answer_text_received(message: Message, state: FSMContext) -> None:
 
 @router.message(AnswerForm.text)
 async def answer_text_invalid(message: Message, state: FSMContext) -> None:
-    await _delete_messages(message, [message.message_id])
     await _edit_tracked_prompt(
         message,
         state,
@@ -406,7 +405,48 @@ async def answer_image_received(
         repository,
         publisher,
         image_file_id=message.photo[-1].file_id,
+        admin_image_message_id=message.message_id,
     )
+
+
+@router.callback_query(AnswerForm.image, F.data == "answer-nav:text")
+async def answer_navigate_to_text(callback: CallbackQuery, state: FSMContext) -> None:
+    if not isinstance(callback.message, Message):
+        await callback.answer("Некорректный ответ", show_alert=True)
+        return
+    data = await state.get_data()
+    answer_text = data.get("answer_text")
+    await state.set_state(AnswerForm.text)
+    await _edit_tracked_prompt(
+        callback.message,
+        state,
+        "answer_prompt_message_id",
+        "Текущий текст ответа сохранён:\n\n"
+        f"{answer_text}\n\n"
+        "Отправьте новый текст, чтобы заменить его, или вернитесь к изображению.",
+        kb.answer_text_keyboard(can_next=isinstance(answer_text, str) and bool(answer_text)),
+    )
+    await callback.answer()
+
+
+@router.callback_query(AnswerForm.text, F.data == "answer-nav:image")
+async def answer_navigate_to_image(callback: CallbackQuery, state: FSMContext) -> None:
+    if not isinstance(callback.message, Message):
+        await callback.answer("Некорректный ответ", show_alert=True)
+        return
+    data = await state.get_data()
+    if not isinstance(data.get("answer_text"), str) or not data["answer_text"]:
+        await callback.answer("Сначала введите текст ответа", show_alert=True)
+        return
+    await state.set_state(AnswerForm.image)
+    await _edit_tracked_prompt(
+        callback.message,
+        state,
+        "answer_prompt_message_id",
+        "Прикрепите одно изображение к ответу или продолжите без изображения.",
+        kb.answer_image_keyboard(),
+    )
+    await callback.answer()
 
 
 @router.callback_query(AnswerForm.image, F.data == "answer-image:skip")
@@ -426,10 +466,12 @@ async def answer_image_skipped(
         repository,
         publisher,
         image_file_id=None,
+        admin_image_message_id=None,
         callback=callback,
     )
 
 
+@router.callback_query(AnswerForm.text, F.data == "answer:cancel")
 @router.callback_query(AnswerForm.image, F.data == "answer:cancel")
 async def answer_cancelled(callback: CallbackQuery, state: FSMContext) -> None:
     if isinstance(callback.message, Message):
@@ -443,7 +485,6 @@ async def answer_cancelled(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(AnswerForm.image)
 async def answer_image_invalid(message: Message, state: FSMContext) -> None:
-    await _delete_messages(message, [message.message_id])
     await _edit_tracked_prompt(
         message,
         state,
@@ -483,18 +524,33 @@ async def complete_request(
 
     try:
         message_ids = _decode_message_ids(item.pending_message_ids)
-        message_ids.append(item.answer.reply_message_id)
+        message_ids.extend(
+            [
+                item.answer.reply_message_id,
+                *_decode_message_ids(item.answer.admin_message_ids),
+            ]
+        )
         await publisher.delete_pending(message_ids)
     except (TelegramAPIError, TypeError, ValueError):
         logger.exception("Заявка %s закрыта, но исходные сообщения не удалены", request_id)
-        await publisher.notify_completed(item.user.tg_id, item.id, item.answer.text)
+        await publisher.notify_completed(
+            item.user.tg_id,
+            item.id,
+            item.answer.text,
+            item.answer.image_file_id,
+        )
         await callback.answer(
             "Заявка закрыта, но исходные сообщения не удалось удалить.",
             show_alert=True,
         )
         return
 
-    await publisher.notify_completed(item.user.tg_id, item.id, item.answer.text)
+    await publisher.notify_completed(
+        item.user.tg_id,
+        item.id,
+        item.answer.text,
+        item.answer.image_file_id,
+    )
     await callback.answer("Заявка перенесена в выполненные")
 
 
@@ -535,6 +591,22 @@ async def _edit_tracked_prompt(
     return prompt.message_id
 
 
+async def _replace_tracked_prompt(
+    message: Message,
+    state: FSMContext,
+    key: str,
+    text: str,
+    reply_markup: Any | None = None,
+) -> int:
+    data = await state.get_data()
+    prompt_id = data.get(key)
+    if isinstance(prompt_id, int):
+        await _delete_messages(message, [prompt_id])
+    prompt = await message.answer(text, reply_markup=reply_markup)
+    await state.update_data({key: prompt.message_id})
+    return prompt.message_id
+
+
 async def _advance_form(callback: CallbackQuery, state: FSMContext, target_step: int) -> None:
     data = await state.get_data()
     await state.update_data(max_step=max(_safe_int(data.get("max_step"), 1), target_step))
@@ -549,6 +621,7 @@ async def _render_form_step(
     step: int,
     *,
     edit: bool = True,
+    replace_prompt: bool = False,
     notice: str | None = None,
 ) -> None:
     data = await state.get_data()
@@ -557,25 +630,51 @@ async def _render_form_step(
     if step == 1:
         value = data.get("urgency")
         prefix = f"Текущее значение: {value}/5\n\n" if isinstance(value, int) else ""
-        text = prefix + "1/5. Оцените срочность от 1 до 5:"
+        text = (
+            prefix + "🟢 Шаг 1 из 5 — срочность\n\n"
+            "Насколько быстро нужно внести изменение?\n"
+            "1 — может подождать, 3 — желательно в ближайшее время, "
+            "5 — мешает работе прямо сейчас.\n\n"
+            "👇 Нажмите подходящую цифру под этим сообщением."
+        )
         markup = kb.scale_keyboard("urgency", 1, can_next=max_step > 1 and value is not None)
     elif step == 2:
         value = data.get("importance")
         prefix = f"Текущее значение: {value}/5\n\n" if isinstance(value, int) else ""
-        text = prefix + "2/5. Оцените важность от 1 до 5:"
+        text = (
+            prefix + "🟡 Шаг 2 из 5 — важность\n\n"
+            "Насколько сильно изменение повлияет на работу?\n"
+            "1 — небольшое улучшение, 3 — заметно для команды, 5 — критично для процесса.\n\n"
+            "👇 Нажмите подходящую цифру под этим сообщением."
+        )
         markup = kb.scale_keyboard("importance", 2, can_next=max_step > 2 and value is not None)
     elif step == 3:
         current = TYPE_LABELS_FOR_FORM.get(str(data.get("change_type")), "не выбран")
-        text = f"Текущий тип: {current}\n\n3/5. Выберите тип изменения:"
+        text = (
+            f"Текущий выбор: {current}\n\n"
+            "🔵 Шаг 3 из 5 — тип заявки\n\n"
+            "🐞 «Исправление» — что-то работает неправильно.\n"
+            "✨ «Новая функция» — нужно добавить или изменить возможность.\n\n"
+            "👇 Нажмите один из вариантов под этим сообщением."
+        )
         markup = kb.change_type_form_keyboard(
             can_next=max_step > 3 and data.get("change_type") in {"fix", "feature"}
         )
     elif step == 4:
         screenshots = data.get("screenshots", [])
         count = len(screenshots) if isinstance(screenshots, list) else 0
+        action = (
+            "Нажмите «✅ Все скриншоты добавлены», когда закончите, "
+            "или «🗑 Очистить скриншоты», чтобы начать заново."
+            if count
+            else "Если изображения не нужны, нажмите «⏭ Пропустить»."
+        )
         text = (
-            f"4/5. Скриншотов добавлено: {count}/20. Отправьте изображения, "
-            "завершите шаг или пропустите его."
+            f"🖼 Шаг 4 из 5 — скриншоты (необязательно)\n\n"
+            f"Добавлено: {count}/20.\n"
+            "📎 Отправляйте изображения сюда как фото — по одному или несколько. "
+            "Скриншоты помогают быстрее понять задачу.\n\n"
+            f"👇 {action}"
         )
         markup = kb.screenshots_keyboard(
             has_screenshots=count > 0,
@@ -585,8 +684,11 @@ async def _render_form_step(
         description = data.get("description")
         current = f"\n\nТекущее описание:\n{description}" if isinstance(description, str) else ""
         text = (
-            f"5/5. Подробно опишите, что нужно изменить "
-            f"(от 10 до {DESCRIPTION_MAX_LENGTH} символов):{current}"
+            f"📝 Шаг 5 из 5 — описание задачи\n\n"
+            "Напишите одним сообщением: что нужно изменить, где это находится "
+            "и каким должен быть результат. Чем конкретнее описание, тем быстрее будет ответ.\n\n"
+            f"Длина: от 10 до {DESCRIPTION_MAX_LENGTH} символов."
+            f"{current}\n\n👇 Отправьте описание обычным текстовым сообщением."
         )
         markup = kb.description_keyboard(can_next=max_step > 5 and _step_is_complete(5, data))
     else:
@@ -596,6 +698,14 @@ async def _render_form_step(
         text = f"⚠️ {notice}\n\n{text}"
     if edit:
         await message.edit_text(text, reply_markup=markup)
+    elif replace_prompt:
+        await _replace_tracked_prompt(
+            message,
+            state,
+            "form_prompt_message_id",
+            text,
+            markup,
+        )
     else:
         await _edit_tracked_prompt(
             message,
@@ -614,6 +724,7 @@ async def _finalize_answer(
     publisher: RequestPublisher,
     *,
     image_file_id: str | None,
+    admin_image_message_id: int | None = None,
     callback: CallbackQuery | None = None,
 ) -> None:
     data = await state.get_data()
@@ -655,6 +766,10 @@ async def _finalize_answer(
             answered_by_tg_id=responder.id,
             answered_by_name=responder.full_name,
             reply_message_id=reply.message_id,
+            admin_message_ids=_answer_admin_message_ids(
+                data,
+                image_message_id=admin_image_message_id,
+            ),
         )
     except (TelegramAPIError, SQLAlchemyError, RuntimeError):
         logger.exception("Не удалось сохранить ответ на заявку %s", request_id)
@@ -675,10 +790,8 @@ async def _finalize_answer(
     if callback:
         await callback.answer("Ответ сохранён")
     prompt_id = data.get("answer_prompt_message_id")
-    cleanup_ids = [message.message_id]
     if isinstance(prompt_id, int):
-        cleanup_ids.append(prompt_id)
-    await _delete_messages(message, cleanup_ids)
+        await _delete_messages(message, [prompt_id])
     await state.clear()
 
 
@@ -702,12 +815,14 @@ def _format_review(data: dict[str, Any]) -> str:
     screenshots = data.get("screenshots", [])
     screenshot_count = len(screenshots) if isinstance(screenshots, list) else 0
     return (
-        "Проверьте заявку перед отправкой:\n\n"
+        "🔎 Проверьте заявку перед отправкой\n\n"
         f"Срочность: {data.get('urgency')}/5\n"
         f"Важность: {data.get('importance')}/5\n"
         f"Тип: {change_type}\n"
         f"Скриншотов: {screenshot_count}\n"
-        f"Описание: {data.get('description', '')}"
+        f"Описание: {data.get('description', '')}\n\n"
+        "👇 Всё верно? Нажмите «✅ Отправить заявку». "
+        "Нужно исправить текст — нажмите «⬅️ Изменить описание»."
     )
 
 
@@ -716,6 +831,16 @@ def _safe_int(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _answer_admin_message_ids(data: dict[str, Any], *, image_message_id: int | None) -> list[int]:
+    message_ids: list[int] = []
+    text_message_id = data.get("answer_text_message_id")
+    if isinstance(text_message_id, int):
+        message_ids.append(text_message_id)
+    if isinstance(image_message_id, int) and image_message_id not in message_ids:
+        message_ids.append(image_message_id)
+    return message_ids
 
 
 def _decode_message_ids(value: str | None) -> list[int]:

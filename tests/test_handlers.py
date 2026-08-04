@@ -76,7 +76,7 @@ async def test_starting_form_removes_default_menu_button() -> None:
     assert isinstance(first_reply_markup, ReplyKeyboardRemove)
     assert state.update_data.await_args_list[0].kwargs == {"max_step": 1}
     assert state.update_data.await_args_list[1].kwargs == {"form_prompt_message_id": 3}
-    assert [call.kwargs["message_id"] for call in bot.delete_message.await_args_list] == [1, 2]
+    assert [call.kwargs["message_id"] for call in bot.delete_message.await_args_list] == [2]
     assert message.answer.await_count == 2
 
 
@@ -125,14 +125,14 @@ async def test_screenshots_can_be_skipped_and_advance_to_description() -> None:
     callback.answer.assert_awaited_once_with()
 
 
-async def test_screenshot_upload_reuses_prompt_and_deletes_upload() -> None:
+async def test_screenshot_upload_replaces_prior_bot_prompt_without_deleting_user_upload() -> None:
     bot = SimpleNamespace(delete_message=AsyncMock(), edit_message_text=AsyncMock())
     message = SimpleNamespace(
         message_id=20,
         chat=SimpleNamespace(id=123),
         bot=bot,
         photo=[SimpleNamespace(file_id="small"), SimpleNamespace(file_id="large")],
-        answer=AsyncMock(),
+        answer=AsyncMock(return_value=SimpleNamespace(message_id=21)),
     )
     state = SimpleNamespace(
         get_data=AsyncMock(
@@ -152,13 +152,13 @@ async def test_screenshot_upload_reuses_prompt_and_deletes_upload() -> None:
 
     await handler.screenshot_received(message, state)
 
-    bot.delete_message.assert_awaited_once_with(chat_id=123, message_id=20)
-    assert bot.edit_message_text.await_args.kwargs["message_id"] == 10
-    assert "1/20" in bot.edit_message_text.await_args.kwargs["text"]
-    message.answer.assert_not_awaited()
+    bot.delete_message.assert_awaited_once_with(chat_id=123, message_id=10)
+    bot.edit_message_text.assert_not_awaited()
+    assert "1/20" in message.answer.await_args.args[0]
+    assert state.update_data.await_args_list[-1].args == ({"form_prompt_message_id": 21},)
 
 
-async def test_answer_text_reuses_prompt_and_deletes_input() -> None:
+async def test_answer_text_reuses_prompt_without_deleting_user_input() -> None:
     bot = SimpleNamespace(delete_message=AsyncMock(), edit_message_text=AsyncMock())
     message = SimpleNamespace(
         message_id=20,
@@ -175,13 +175,13 @@ async def test_answer_text_reuses_prompt_and_deletes_input() -> None:
 
     await handler.answer_text_received(message, state)
 
-    bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=20)
+    bot.delete_message.assert_not_awaited()
     assert bot.edit_message_text.await_args.kwargs["message_id"] == 10
     assert "изображение" in bot.edit_message_text.await_args.kwargs["text"]
     message.answer.assert_not_awaited()
 
 
-async def test_finalized_answer_cleans_prompt_upload_and_old_control() -> None:
+async def test_finalized_answer_cleans_only_bot_prompt_and_old_control() -> None:
     bot = SimpleNamespace(delete_message=AsyncMock())
     message = SimpleNamespace(
         message_id=20,
@@ -198,6 +198,7 @@ async def test_finalized_answer_cleans_prompt_upload_and_old_control() -> None:
                 "answer_reply_to_message_id": 10,
                 "answer_prompt_message_id": 12,
                 "answer_text": "Исправление готово",
+                "answer_text_message_id": 19,
             }
         ),
         clear=AsyncMock(),
@@ -220,12 +221,100 @@ async def test_finalized_answer_cleans_prompt_upload_and_old_control() -> None:
         repository,
         publisher,
         image_file_id="image-id",
+        admin_image_message_id=20,
     )
 
     publisher.delete_message.assert_awaited_once_with(11)
-    assert [call.kwargs["message_id"] for call in bot.delete_message.await_args_list] == [20, 12]
+    assert repository.save_answer.await_args.kwargs["admin_message_ids"] == [19, 20]
+    assert [call.kwargs["message_id"] for call in bot.delete_message.await_args_list] == [12]
     state.clear.assert_awaited_once_with()
     message.answer.assert_not_awaited()
+
+
+async def test_completion_cleans_linked_admin_response_messages(monkeypatch) -> None:
+    monkeypatch.setattr(handler, "Message", SimpleNamespace)
+    message = SimpleNamespace(message_id=30, chat=SimpleNamespace(id=-1001), message_thread_id=3)
+    callback = SimpleNamespace(
+        data="complete:7",
+        message=message,
+        from_user=SimpleNamespace(id=456, full_name="Администратор"),
+        answer=AsyncMock(),
+    )
+    answer = SimpleNamespace(
+        reply_message_id=30,
+        admin_message_ids="[19, 20]",
+        text="Исправление готово",
+        image_file_id="answer-image",
+    )
+    item = SimpleNamespace(
+        id=7,
+        answer=answer,
+        user=SimpleNamespace(tg_id=123),
+        pending_message_ids="[10]",
+    )
+    repository = SimpleNamespace(
+        claim_answered_request=AsyncMock(return_value=item),
+        complete_request=AsyncMock(),
+    )
+    publisher = SimpleNamespace(
+        is_pending_message=lambda _: True,
+        publish_closed=AsyncMock(),
+        delete_pending=AsyncMock(),
+        notify_completed=AsyncMock(),
+    )
+
+    await handler.complete_request(callback, repository, publisher)
+
+    publisher.delete_pending.assert_awaited_once_with([10, 30, 19, 20])
+    publisher.notify_completed.assert_awaited_once_with(
+        123, 7, "Исправление готово", "answer-image"
+    )
+
+
+async def test_answer_navigation_preserves_text_and_moves_between_steps(monkeypatch) -> None:
+    monkeypatch.setattr(handler, "Message", SimpleNamespace)
+    bot = SimpleNamespace(edit_message_text=AsyncMock())
+    message = SimpleNamespace(chat=SimpleNamespace(id=-1001), bot=bot, answer=AsyncMock())
+    callback = SimpleNamespace(message=message, answer=AsyncMock())
+    state = SimpleNamespace(
+        get_data=AsyncMock(
+            side_effect=[
+                {"answer_text": "Исправление готово", "answer_prompt_message_id": 10},
+                {"answer_text": "Исправление готово", "answer_prompt_message_id": 10},
+                {"answer_text": "Исправление готово", "answer_prompt_message_id": 10},
+                {"answer_text": "Исправление готово", "answer_prompt_message_id": 10},
+            ]
+        ),
+        set_state=AsyncMock(),
+    )
+
+    await handler.answer_navigate_to_text(callback, state)
+    await handler.answer_navigate_to_image(callback, state)
+
+    assert state.set_state.await_args_list[0].args == (handler.AnswerForm.text,)
+    assert state.set_state.await_args_list[1].args == (handler.AnswerForm.image,)
+    first_markup = bot.edit_message_text.await_args_list[0].kwargs["reply_markup"]
+    assert first_markup.inline_keyboard[0][0].callback_data == "answer-nav:image"
+    assert "Исправление готово" in bot.edit_message_text.await_args_list[0].kwargs["text"]
+    second_markup = bot.edit_message_text.await_args_list[1].kwargs["reply_markup"]
+    assert second_markup.inline_keyboard[1][0].callback_data == "answer-nav:text"
+
+
+async def test_answer_cancel_removes_only_bot_prompt(monkeypatch) -> None:
+    monkeypatch.setattr(handler, "Message", SimpleNamespace)
+    bot = SimpleNamespace(delete_message=AsyncMock())
+    message = SimpleNamespace(chat=SimpleNamespace(id=-1001), bot=bot)
+    callback = SimpleNamespace(message=message, answer=AsyncMock())
+    state = SimpleNamespace(
+        get_data=AsyncMock(return_value={"answer_prompt_message_id": 10}),
+        clear=AsyncMock(),
+    )
+
+    await handler.answer_cancelled(callback, state)
+
+    bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=10)
+    state.clear.assert_awaited_once_with()
+    callback.answer.assert_awaited_once_with("Ответ отменён")
 
 
 async def test_navigation_rejects_skipping_an_unvisited_step() -> None:
